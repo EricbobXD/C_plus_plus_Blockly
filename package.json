@@ -8,7 +8,8 @@
     "dev": "clang-wasm-copy-assets public/clang && vite --configLoader runner",
     "build": "clang-wasm-copy-assets public/clang && vite build --configLoader runner",
     "preview": "vite preview --configLoader runner",
-    "benchmark:search": "node --expose-gc scripts/benchmark-search.mjs"
+    "benchmark:search": "node --expose-gc scripts/benchmark-search.mjs",
+    "test:cpp-generator": "node scripts/test-cpp-generator.mjs"
   },
   "dependencies": {
     "blockly": "^12.3.1",
