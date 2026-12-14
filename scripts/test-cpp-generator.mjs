@@ -6,6 +6,7 @@ import { registerBuiltinMutatorCompatibility } from '../src/builtinMutatorCompat
 import { createCppGenerator } from '../src/cppGenerator.js';
 import { legacyBlockTypes, legacyToolboxCategories } from '../src/legacyBlocks.js';
 import { MINIMAL_BUILTIN_TYPES, registerMinimalBuiltinBlocks } from '../src/minimalBuiltinBlocks.js';
+import { registerNamedAccessBlocks, registerNamedContainerBlocks, registerNamedContainerDeclaration } from '../src/namedBlocks.js';
 
 Blockly.setLocale(await import('blockly/msg/zh-hant'));
 Object.assign(Blockly.Blocks, ...Object.values(standardBlocks).map((group) => group?.blocks ?? group));
@@ -26,9 +27,21 @@ Blockly.Blocks.cpp_test_type_alias = {
 Blockly.Blocks.cpp_test_expression_statement = {
   init() { this.appendValueInput('VALUE'); this.setPreviousStatement(true); this.setNextStatement(true); },
 };
+Blockly.Blocks.cpp_test_identifier = {
+  init() { this.appendDummyInput().appendField(new Blockly.FieldTextInput('fixtureValue'), 'NAME'); this.setOutput(true); },
+};
+Blockly.Blocks.cpp_test_setup_statement = {
+  init() { this.appendDummyInput().appendField(new Blockly.FieldTextInput(''), 'CODE'); this.setPreviousStatement(true); this.setNextStatement(true); },
+};
+Blockly.Blocks.cpp_test_array_initializer = {
+  init() { this.appendValueInput('VALUE'); this.setPreviousStatement(true); this.setNextStatement(true); },
+};
 generator.forBlock.cpp_test_dependent_type = () => ['std::vector<int>::value_type', generator.ORDER_ATOMIC];
 generator.forBlock.cpp_test_type_alias = (block) => `using FixtureBlockType = ${generator.valueToCode(block, 'TYPE', generator.ORDER_NONE)};\n`;
 generator.forBlock.cpp_test_expression_statement = (block) => `(void)(${generator.valueToCode(block, 'VALUE', generator.ORDER_NONE)});\n`;
+generator.forBlock.cpp_test_identifier = (block) => [block.getFieldValue('NAME'), generator.ORDER_ATOMIC];
+generator.forBlock.cpp_test_setup_statement = (block) => `${block.getFieldValue('CODE')}\n`;
+generator.forBlock.cpp_test_array_initializer = (block) => `std::vector<int> fixtureArrayContent = ${generator.valueToCode(block, 'VALUE', generator.ORDER_NONE)};\n`;
 
 const visibleLegacyTypes = [...new Set(legacyToolboxCategories.flatMap(([, types]) => types))];
 const missingGenerators = visibleLegacyTypes.filter((type) => typeof generator.forBlock[type] !== 'function');
@@ -245,6 +258,145 @@ async function compileEveryBlockIndividually() {
   console.log(`✓ individually compiled and ran ${types.length} block types`);
 }
 
+async function compileNamedBlocksIndividually() {
+  const accessTypes = [
+    ...registerNamedAccessBlocks('fixtureVar', 'VAR', generator, Blockly),
+    ...registerNamedAccessBlocks('fixturePointer', 'PTR', generator, Blockly),
+    ...registerNamedAccessBlocks('fixtureReference', 'REF', generator, Blockly),
+  ];
+  const families = ['Array','Vector','Deque','Set','Unordered_set','Multiset','Flat_set','Map','Unordered_map','Multimap','Pair','Stack','Queue','Priority_Queue','Bitset'];
+  const containerCases = [];
+  for (const family of families) {
+    if (family !== 'Array') {
+      const declarationType = registerNamedContainerDeclaration('fixtureContainer', family, generator, Blockly);
+      registerNamedContainerDeclaration('fixtureOther', family, generator, Blockly);
+      const blocks = registerNamedContainerBlocks('fixtureContainer', family, generator, Blockly);
+      containerCases.push({ family, declarationType, blocks: blocks.map((item) => item.type) });
+    } else {
+      containerCases.push({ family, declarationType: null, blocks: registerNamedContainerBlocks('fixtureArray', family, generator, Blockly).map((item) => item.type) });
+    }
+  }
+
+  const setupForFamily = (family) => ({
+    Vector: 'fixtureContainer.push_back(1);',
+    Deque: 'fixtureContainer.push_back(1);',
+    Set: 'fixtureContainer.insert(1);',
+    Unordered_set: 'fixtureContainer.insert(1);',
+    Multiset: 'fixtureContainer.insert(1);',
+    Flat_set: 'fixtureContainer.insert(1);',
+    Map: 'fixtureContainer.insert({1, 1});',
+    Unordered_map: 'fixtureContainer.insert({1, 1});',
+    Multimap: 'fixtureContainer.insert({1, 1});',
+    Stack: 'fixtureContainer.push(1);',
+    Queue: 'fixtureContainer.push(1);',
+    Priority_Queue: 'fixtureContainer.push(1);',
+    default: '',
+  }[family] || '');
+  const inputValue = (workspace, family, operation, inputName) => {
+    if (operation === 'erase') return number(workspace, 0);
+    if (['swap','merge','push_range','prepend_range','insert_range','assign_range'].includes(operation)) {
+      const other = workspace.newBlock('cpp_test_identifier');
+      other.setFieldValue(family === 'Array' ? 'fixtureArray' : 'fixtureOther', 'NAME');
+      return other;
+    }
+    if (family === 'PTR' && inputName === 'VALUE') {
+      const address = workspace.newBlock('cpp_test_identifier');
+      address.setFieldValue('&fixtureVar', 'NAME');
+      return address;
+    }
+    if (family === 'Array' && operation === 'array_content') return number(workspace, 1);
+    if (family === 'Pair' && operation === 'make_Pair') return number(workspace, 1);
+    if (['Map','Unordered_map','Multimap'].includes(family) && operation === 'insert') {
+      const pair = workspace.newBlock('cpp_test_identifier');
+      pair.setFieldValue('std::pair<int, int>{1, 2}', 'NAME');
+      return pair;
+    }
+    return number(workspace, 1);
+  };
+  const sourcePrefix = '#include <bits/stdc++.h>\nint fixtureVar = 1;\nint fixtureValue = 1;\nint* fixturePointer = &fixtureVar;\nint& fixtureReference = fixtureVar;\nint fixtureArray[4] = {1,2,3,4};\n';
+  let compiled = 0;
+
+  for (const type of accessTypes) {
+    const workspace = new Blockly.Workspace();
+    const main = workspace.newBlock('cpp_main');
+    const block = workspace.newBlock(type);
+    const isPointer = type.includes('_PTR_');
+    if (type.startsWith('named_set_')) {
+      const child = inputValue(workspace, isPointer ? 'PTR' : 'VAR', 'set', 'VALUE');
+      block.getInput('VALUE').connection.connect(child.outputConnection);
+      connectStatement(main, 'BODY', block);
+    } else if (block.outputConnection) {
+      const expression = workspace.newBlock('cpp_test_expression_statement');
+      connectValue(expression, 'VALUE', block);
+      connectStatement(main, 'BODY', expression);
+    } else connectStatement(main, 'BODY', block);
+    const source = `${sourcePrefix}${generator.workspaceToCode(workspace)}`;
+    const result = await compiler.run(source, '', { fileName: `named-${type}.cpp` });
+    assert.equal(result.errors.length, 0, `${type}: ${result.errors.join('\n')}\n${source}`);
+    assert.equal(result.exitCode, 0, `${type}: ${result.output}`);
+    compiled += 1;
+    if (compiled % 10 === 0) console.log(`  compiled ${compiled} dynamically named block fixtures`);
+    workspace.dispose();
+  }
+
+  for (const { family, declarationType, blocks } of containerCases) {
+    for (const type of [declarationType, ...blocks].filter(Boolean)) {
+      const workspace = new Blockly.Workspace();
+      const main = workspace.newBlock('cpp_main');
+      const declaration = declarationType ? workspace.newBlock(declarationType) : null;
+      const isDeclaration = type === declarationType;
+      let target = isDeclaration ? declaration : workspace.newBlock(type);
+      let tail = target;
+      if (declaration && !isDeclaration) {
+        connectStatement(main, 'BODY', declaration);
+        tail = declaration;
+        if (['swap','merge','push_range','prepend_range','insert_range','assign_range'].some((operation) => type.endsWith(`_${operation}`))) {
+          const otherDeclaration = workspace.newBlock(registerNamedContainerDeclaration('fixtureOther', family, generator, Blockly));
+          tail.nextConnection.connect(otherDeclaration.previousConnection);
+          tail = otherDeclaration;
+        }
+        const setup = setupForFamily(family);
+        if (setup) {
+          const setupBlock = workspace.newBlock('cpp_test_setup_statement');
+          setupBlock.setFieldValue(setup, 'CODE');
+          tail.nextConnection.connect(setupBlock.previousConnection);
+          tail = setupBlock;
+        }
+      }
+      if (!isDeclaration && target.inputList) {
+        const operation = ['array_name','array_content','operate[]','push_back','emplace_back','push_range','pop_back','insert_range','erase','swap','assign','assign_range','resize','capacity','reserve','front','back','clear','size','empty','max_size','iter','push_front','emplace_front','prepend_range','pop_front','push','emplace','pop','top','first','second','make_Pair','set','count','test','true','insert','extract','merge','find','find_index','make_Map'].find((candidate) => type.endsWith(`_${candidate}`));
+        for (const input of target.inputList.filter((candidate) => candidate.type === Blockly.inputs.inputTypes.VALUE)) {
+          const child = inputValue(workspace, family, operation, input.name);
+          if (child) connectValue(target, input.name, child);
+        }
+      }
+      if (family === 'Array' && !isDeclaration && type.endsWith('_array_content')) {
+        const initializer = workspace.newBlock('cpp_test_array_initializer');
+        connectValue(initializer, 'VALUE', target);
+        if (tail === target) connectStatement(main, 'BODY', initializer);
+        else tail.nextConnection.connect(initializer.previousConnection);
+      } else if (!isDeclaration && target.outputConnection) {
+        const expression = workspace.newBlock('cpp_test_expression_statement');
+        connectValue(expression, 'VALUE', target);
+        if (tail === target) connectStatement(main, 'BODY', expression);
+        else tail.nextConnection.connect(expression.previousConnection);
+      } else if (!isDeclaration) {
+        if (tail === target) connectStatement(main, 'BODY', target);
+        else tail.nextConnection.connect(target.previousConnection);
+      } else connectStatement(main, 'BODY', target);
+      const source = `${sourcePrefix}${generator.workspaceToCode(workspace)}`;
+      const result = await compiler.run(source, '', { fileName: `named-${type || 'array'}.cpp` });
+      assert.equal(result.errors.length, 0, `${family}/${type}: ${result.errors.join('\n')}\n${source}`);
+      assert.equal(result.exitCode, 0, `${family}/${type}: ${result.output}`);
+      compiled += 1;
+      if (compiled % 10 === 0) console.log(`  compiled ${compiled} dynamically named block fixtures`);
+      workspace.dispose();
+    }
+  }
+  console.log(`✓ individually compiled and ran ${compiled} user-named variable, array, and container blocks`);
+  return compiled;
+}
+
 async function compileFixture(name, build, expected = []) {
   const { workspace, main } = workspaceWithMain();
   try {
@@ -260,6 +412,7 @@ async function compileFixture(name, build, expected = []) {
   }
 }
 
+if (!process.argv.includes('--named-only')) {
 await compileFixture('core text, exponent, and repeated assignment', (workspace, main) => {
   const first = workspace.newBlock('variables_set');
   first.setFieldValue('total', 'VAR');
@@ -346,5 +499,7 @@ await compileFixture('escaped strings and text joining', (workspace, main) => {
 
 generateEveryVisibleBlock();
 await compileEveryBlockIndividually();
-console.log(`C++ generator checks passed: generated all ${visibleLegacyTypes.length} visible legacy blocks and ${MINIMAL_BUILTIN_TYPES.size} minimal built-ins; compiled and ran 7 representative fixtures plus each block type individually.`);
+}
+await compileNamedBlocksIndividually();
+console.log(`C++ generator checks passed: generated all ${visibleLegacyTypes.length} visible legacy blocks and ${MINIMAL_BUILTIN_TYPES.size} minimal built-ins; compiled 7 representative fixtures plus every fixed and user-named block type individually.`);
 await compiler.dispose();

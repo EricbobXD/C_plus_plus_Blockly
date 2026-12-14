@@ -74,6 +74,7 @@ cpp.forBlock.cpp_main = (block) => {
     '<stack>': ['named_define_Stack_'], '<queue>': ['named_define_Queue_', 'named_define_Priority_Queue_'], '<bitset>': ['named_define_Bitset_'],
   };
   for (const [header, types] of requiredHeaders) if (allBlocks.some((child) => types.includes(child.type) || dynamicHeaderPrefixes[header]?.some((prefix) => child.type.startsWith(prefix))) && !libraries.includes(`#include ${header}`)) libraries = `#include ${header}\n${libraries}`;
+  if (allBlocks.some((child) => child.type.endsWith('_iter') || child.type.includes('_find_index')) && !libraries.includes('#include <iterator>')) libraries = `#include <iterator>\n${libraries}`;
   const needsString = inputVariables.length > 0 || allBlocks.some((child) => ['tab', 'text_join', 'text_length'].includes(child.type));
   if (needsString && !libraries.includes('#include <string>')) libraries = `#include <string>\n${libraries}`;
   const savedDefinitionGenerators = new Map([...definitionTypes].map((type) => [type, cpp.forBlock[type]]));
