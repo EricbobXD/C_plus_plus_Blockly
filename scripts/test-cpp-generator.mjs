@@ -5,7 +5,7 @@ import * as standardBlocks from 'blockly/blocks';
 import { registerBuiltinMutatorCompatibility } from '../src/builtinMutatorCompatibility.js';
 import { createCppGenerator } from '../src/cppGenerator.js';
 import { legacyBlockTypes, legacyToolboxCategories } from '../src/legacyBlocks.js';
-import { registerMinimalBuiltinBlocks } from '../src/minimalBuiltinBlocks.js';
+import { MINIMAL_BUILTIN_TYPES, registerMinimalBuiltinBlocks } from '../src/minimalBuiltinBlocks.js';
 
 Object.assign(Blockly.Blocks, ...Object.values(standardBlocks).map((group) => group?.blocks ?? group));
 for (const type of ['text_print', 'text', 'math_number', 'logic_boolean', 'controls_repeat_ext', 'controls_whileUntil', 'controls_for', 'variables_set']) {
@@ -54,6 +54,45 @@ function text(workspace, value) {
   const block = workspace.newBlock('text');
   block.setFieldValue(value, 'TEXT');
   return block;
+}
+
+function generateEveryVisibleBlock() {
+  for (const type of visibleLegacyTypes) {
+    const { workspace, main } = workspaceWithMain();
+    try {
+      const block = workspace.newBlock(type);
+      if (block.outputConnection) {
+        const print = workspace.newBlock('text_print');
+        connectValue(print, 'TEXT', block);
+        connectStatement(main, 'BODY', print);
+      } else {
+        connectStatement(main, 'BODY', block);
+      }
+      const code = generator.workspaceToCode(workspace);
+      assert.ok(code.includes('int main()'), `${type}: workspace generator produced no main program`);
+      assert.ok(code.length > 20, `${type}: generated source is unexpectedly empty`);
+    } finally {
+      workspace.dispose();
+    }
+  }
+  for (const type of MINIMAL_BUILTIN_TYPES) {
+    const { workspace, main } = workspaceWithMain();
+    try {
+      const block = workspace.newBlock(type);
+      if (block.outputConnection) {
+        const print = workspace.newBlock('text_print');
+        connectValue(print, 'TEXT', block);
+        connectStatement(main, 'BODY', print);
+      } else {
+        connectStatement(main, 'BODY', block);
+      }
+      const code = generator.workspaceToCode(workspace);
+      assert.ok(code.includes('int main()'), `${type}: workspace generator produced no main program`);
+      assert.ok(code.length > 20, `${type}: generated source is unexpectedly empty`);
+    } finally {
+      workspace.dispose();
+    }
+  }
 }
 
 async function compileFixture(name, build, expected = []) {
@@ -146,5 +185,15 @@ await compileFixture('legacy mathematical library and numeric limits', (workspac
   connectStatement(main, 'BODY', output);
 });
 
-console.log(`C++ generator checks passed: ${visibleLegacyTypes.length} visible legacy block types registered; 6 representative fixtures compiled.`);
+await compileFixture('escaped strings and text joining', (workspace, main) => {
+  const print = workspace.newBlock('text_print');
+  const join = workspace.newBlock('text_join');
+  connectValue(join, 'ADD0', text(workspace, 'quote: "\\ path: C:\\\\temp'));
+  connectValue(join, 'ADD1', text(workspace, 'second line\n中文'));
+  connectValue(print, 'TEXT', join);
+  connectStatement(main, 'BODY', print);
+}, ['std::ostringstream stream', 'second line']);
+
+generateEveryVisibleBlock();
+console.log(`C++ generator checks passed: generated all ${visibleLegacyTypes.length} visible legacy blocks and ${MINIMAL_BUILTIN_TYPES.size} minimal built-ins; compiled and ran 7 representative fixtures.`);
 await compiler.dispose();
