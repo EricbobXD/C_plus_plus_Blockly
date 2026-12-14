@@ -48,7 +48,7 @@ cpp.forBlock.cpp_cin = (block) => `std::cin >> ${safeIdentifier(block.getFieldVa
 cpp.forBlock.cpp_main = (block) => {
   let libraries = cpp.statementToCode(block, 'LIBS').replace(/^  /gm, '');
   const allBlocks = block.workspace.getAllBlocks(false);
-  const definitionTypes = new Set(['define_function', 'define_function_void', 'define_operator', 'define_struct', 'define_class']);
+  const definitionTypes = new Set(['define_template', 'define_function', 'define_function_void', 'define_operator', 'define_struct', 'define_class', 'define_namespace']);
   const definitions = [];
   for (let current = block.getInputTargetBlock('BODY'); current; current = current.getNextBlock()) {
     if (!definitionTypes.has(current.type)) continue;
@@ -64,7 +64,7 @@ cpp.forBlock.cpp_main = (block) => {
     ['<cstdlib>', ['math_random','new_block']], ['<algorithm>', ['sort','max','min','find','binary_search','lower_bound','upper_bound','reverse','sort_container']],
     ['<functional>', ['bind','placeholder']],
     ['<climits>', ['char_bit','schar_min','schar_max','uchar_min','uchar_max','char_min','char_max','int_min','int_max','uint_max','llong_min','llong_max','ullong_max','mb_len_max']],
-    ['<iomanip>', ['setbase','setprecision','setw','setfill']], ['<sstream>', ['define_sstream','sstream_<<','sstream_>>','text_join']],
+    ['<iomanip>', ['setbase','setprecision','setw','setfill']], ['<sstream>', ['define_sstream','sstream_<<','sstream_>>','text_join','string_generic','string_plus']],
     ['<vector>', ['define_vector']], ['<set>', ['define_set']], ['<map>', ['define_map']], ['<utility>', ['define_pair']],
     ['<stack>', ['define_stack']], ['<queue>', ['define_queue','define_priority_queue']], ['<deque>', ['define_deque']], ['<bitset>', ['define_bitset']],
   ]);
@@ -74,7 +74,7 @@ cpp.forBlock.cpp_main = (block) => {
     '<stack>': ['named_define_Stack_'], '<queue>': ['named_define_Queue_', 'named_define_Priority_Queue_'], '<bitset>': ['named_define_Bitset_'],
   };
   for (const [header, types] of requiredHeaders) if (allBlocks.some((child) => types.includes(child.type) || dynamicHeaderPrefixes[header]?.some((prefix) => child.type.startsWith(prefix))) && !libraries.includes(`#include ${header}`)) libraries = `#include ${header}\n${libraries}`;
-  const needsString = inputVariables.length > 0 || allBlocks.some((child) => ['tab', 'text_join'].includes(child.type));
+  const needsString = inputVariables.length > 0 || allBlocks.some((child) => ['tab', 'text_join', 'text_length'].includes(child.type));
   if (needsString && !libraries.includes('#include <string>')) libraries = `#include <string>\n${libraries}`;
   const savedDefinitionGenerators = new Map([...definitionTypes].map((type) => [type, cpp.forBlock[type]]));
   for (const type of definitionTypes) if (cpp.forBlock[type]) cpp.forBlock[type] = () => '';
@@ -138,7 +138,7 @@ cpp.forBlock.text_join = (block) => {
   if (values.some((value) => !value)) return ['', cpp.ORDER_ATOMIC];
   return [`([&]() { std::ostringstream stream; ${values.map((value) => `stream << ${value};`).join(' ')} return stream.str(); }())`, cpp.ORDER_ATOMIC];
 };
-cpp.forBlock.text_length = (block) => [`static_cast<int>((${cpp.valueToCode(block, 'VALUE', cpp.ORDER_NONE)}).length())`, cpp.ORDER_ATOMIC];
+cpp.forBlock.text_length = (block) => [`static_cast<int>(std::string(${cpp.valueToCode(block, 'VALUE', cpp.ORDER_NONE)}).length())`, cpp.ORDER_ATOMIC];
 registerLegacyBlocks(cpp, Blockly);
   return cpp;
 }

@@ -7,6 +7,7 @@ import { createCppGenerator } from '../src/cppGenerator.js';
 import { legacyBlockTypes, legacyToolboxCategories } from '../src/legacyBlocks.js';
 import { MINIMAL_BUILTIN_TYPES, registerMinimalBuiltinBlocks } from '../src/minimalBuiltinBlocks.js';
 
+Blockly.setLocale(await import('blockly/msg/zh-hant'));
 Object.assign(Blockly.Blocks, ...Object.values(standardBlocks).map((group) => group?.blocks ?? group));
 for (const type of ['text_print', 'text', 'math_number', 'logic_boolean', 'controls_repeat_ext', 'controls_whileUntil', 'controls_for', 'variables_set']) {
   delete Blockly.Blocks[type];
@@ -15,6 +16,19 @@ registerBuiltinMutatorCompatibility(Blockly);
 registerMinimalBuiltinBlocks(Blockly);
 const generator = createCppGenerator(Blockly);
 const compiler = await createCompiler('cpp', { std: 'gnu++20' });
+
+Blockly.Blocks.cpp_test_dependent_type = {
+  init() { this.setOutput(true, 'Type'); },
+};
+Blockly.Blocks.cpp_test_type_alias = {
+  init() { this.appendValueInput('TYPE'); this.setPreviousStatement(true); this.setNextStatement(true); },
+};
+Blockly.Blocks.cpp_test_expression_statement = {
+  init() { this.appendValueInput('VALUE'); this.setPreviousStatement(true); this.setNextStatement(true); },
+};
+generator.forBlock.cpp_test_dependent_type = () => ['std::vector<int>::value_type', generator.ORDER_ATOMIC];
+generator.forBlock.cpp_test_type_alias = (block) => `using FixtureBlockType = ${generator.valueToCode(block, 'TYPE', generator.ORDER_NONE)};\n`;
+generator.forBlock.cpp_test_expression_statement = (block) => `(void)(${generator.valueToCode(block, 'VALUE', generator.ORDER_NONE)});\n`;
 
 const visibleLegacyTypes = [...new Set(legacyToolboxCategories.flatMap(([, types]) => types))];
 const missingGenerators = visibleLegacyTypes.filter((type) => typeof generator.forBlock[type] !== 'function');
@@ -93,6 +107,142 @@ function generateEveryVisibleBlock() {
       workspace.dispose();
     }
   }
+}
+
+function variableGet(workspace, name) {
+  const variableMap = workspace.getVariableMap();
+  const model = variableMap.getVariable(name) || variableMap.createVariable(name);
+  const block = workspace.newBlock('variables_get');
+  block.setFieldValue(model.getId(), 'VAR');
+  return block;
+}
+
+function singleBlockInput(workspace, parent, input) {
+  const name = input.name;
+  if (parent.type === 'define_template' && name === 'var') return null;
+  if (parent.type === 'define_using' && name === 'var') return null;
+  if (name === 'var' && parent.type === 'define_typename') return workspace.newBlock('cpp_test_dependent_type');
+  if (['FUNCTION'].includes(name)) return variableGet(workspace, 'fixtureFunction');
+  if (name === 'ARGUMENT') return workspace.newBlock('placeholder');
+  if (['container', 'CONTAINER'].includes(name)) return variableGet(workspace, 'fixtureContainer');
+  if (parent.type === 'for_range_block' && name === 'VAR') return variableGet(workspace, 'fixtureItem');
+  if (parent.type === 'for_block' && name === 'init') return variableGet(workspace, 'fixtureValue');
+  if (['var_cal', 'var_calculate'].includes(parent.type) && name === 'A') return variableGet(workspace, 'fixtureValue');
+  if (parent.type === 'for_block' && name === 'condition') return workspace.newBlock('false');
+  if (parent.type === 'for_block' && name === 'iter') return number(workspace, 1);
+  if (['IF_VALUE', 'CONDITION', 'BOOL', 'IF0', 'SWITCH_BOOL'].includes(name)) return workspace.newBlock('false');
+  if (name === 'VARIABLES') return variableGet(workspace, 'fixtureInput');
+  if (['sstream_<<', 'sstream_>>'].includes(parent.type) && name === 'var2') return variableGet(workspace, 'fixtureValue');
+  if (name === 'VALUE' && parent.type === 'define_reference') return variableGet(workspace, 'fixtureValue');
+  if (['string_cin', 'string_cout'].includes(parent.type) && name === 'ADD0') return variableGet(workspace, 'ss');
+  if (['string_cin', 'string_cout'].includes(parent.type) && name === 'ADD1') return variableGet(workspace, 'fixtureString');
+  if (['strings'].includes(name)) return workspace.newBlock('char');
+  if (['container', 'VAR'].includes(name)) return variableGet(workspace, name === 'VAR' ? 'fixtureItem' : 'fixtureContainer');
+  if (['start', 'end'].includes(name) && ['sort', 'max', 'min', 'find', 'binary_search', 'lower_bound', 'upper_bound', 'reverse'].includes(parent.type)) return null;
+  if (name === 'VALUE' && parent.type === 'text_join') return text(workspace, 'joined');
+  const checks = input.connection.getCheck() || [];
+  if (checks.includes('Boolean')) return workspace.newBlock('false');
+  if (checks.includes('String')) return text(workspace, 'fixture text');
+  if (checks.includes('Char')) return workspace.newBlock('char');
+  if (checks.includes('TYPE')) return workspace.newBlock('data_type');
+  if (parent.type.startsWith('string_') && name.startsWith('ADD')) return workspace.newBlock('string');
+  if (name === 'sstream_content') return workspace.newBlock('string');
+  if (name === 'condition' || name === 'BOOL') return workspace.newBlock('false');
+  if (name === 'container' || name === 'VAR') return variableGet(workspace, 'fixtureItem');
+  if (name === 'value' && ['sort', 'max', 'min', 'find', 'binary_search', 'lower_bound', 'upper_bound'].includes(parent.type)) return number(workspace, 1);
+  if (parent.type === 'text_print' || name === 'TEXT') return text(workspace, 'fixture text');
+  return number(workspace, 1);
+}
+
+async function compileEveryBlockIndividually() {
+  const legacyTypes = [...new Set(legacyBlockTypes.filter((type) => !mutatorScaffolding.has(type)))];
+  const coreTypes = [
+    ...MINIMAL_BUILTIN_TYPES,
+    'logic_compare', 'logic_operation', 'logic_negate', 'math_arithmetic', 'math_modulo',
+    'variables_get', 'controls_if', 'text_join', 'text_length', 'cpp_include', 'cpp_cin',
+  ];
+  const types = [...new Set([...legacyTypes, ...coreTypes])];
+  const failures = [];
+
+  for (const type of types) {
+    const { workspace, main } = workspaceWithMain();
+    try {
+      const prelude = workspace.newBlock('def_var');
+      prelude.setFieldValue('fixtureLocal', 'var_name');
+      prelude.setFieldValue('int', 'TYPE');
+      connectValue(prelude, 'value', number(workspace, 1));
+      const target = workspace.newBlock(type);
+      if (type === 'variables_get') {
+        const variableMap = workspace.getVariableMap();
+        const variable = variableMap.getVariable('fixtureValue') || variableMap.createVariable('fixtureValue');
+        target.setFieldValue(variable.getId(), 'VAR');
+      }
+      for (const input of target.inputList.filter((candidate) => candidate.type === Blockly.inputs.inputTypes.VALUE)) {
+        const child = singleBlockInput(workspace, target, input);
+        if (child) connectValue(target, input.name, child);
+      }
+      for (const row of target.inputList.flatMap((candidate) => candidate.fieldRow)) {
+        if (!row.name) continue;
+        const overrides = {
+          NAME: ['sort', 'max', 'min', 'find', 'binary_search', 'lower_bound', 'upper_bound', 'reverse', 'sort_container'].includes(type) ? 'fixtureContainer' : 'fixtureBlockName',
+          name: ['sort', 'max', 'min', 'find', 'binary_search', 'lower_bound', 'upper_bound', 'reverse'].includes(type) ? 'fixtureContainer' : 'fixtureBlockName',
+          var_name: type === 'delete_block' ? 'fixturePointer' : 'fixtureBlockName',
+          sstream_name: 'fixtureLocalStream',
+          func_name: '1',
+          change_var: 'int',
+          VAR: type === 'cpp_cin' ? 'fixtureInput' : type === 'controls_for' ? 'fixtureIndex' : type === 'variables_set' ? 'fixtureAssigned' : 'fixtureLocal',
+        };
+        if (overrides[row.name] !== undefined && row.name !== 'TYPE' && row.name !== 'TYPE1' && row.name !== 'TYPE2' && !(type === 'variables_get' && row.name === 'VAR')) {
+          try { target.setFieldValue(overrides[row.name], row.name); } catch {}
+        }
+      }
+      if (type === 'return_block' && target.getInputTargetBlock('RETURN_VALUE')?.type === 'math_number') {
+        target.getInputTargetBlock('RETURN_VALUE').setFieldValue('0', 'NUM');
+      }
+      if (type === 'cpp_include') {
+        connectStatement(main, 'LIBS', target);
+      } else if (target.outputConnection && ['data_type', 'void', 'define_typename'].includes(type)) {
+        const alias = workspace.newBlock('cpp_test_type_alias');
+        connectValue(alias, 'TYPE', target);
+        connectStatement(main, 'BODY', prelude);
+        prelude.nextConnection.connect(alias.previousConnection);
+      } else if (target.outputConnection) {
+        const statement = workspace.newBlock('cpp_test_expression_statement');
+        connectValue(statement, 'VALUE', target);
+        connectStatement(main, 'BODY', prelude);
+        prelude.nextConnection.connect(statement.previousConnection);
+      } else if (type === 'break_block' || type === 'continue_block') {
+        const loop = workspace.newBlock('controls_repeat_ext');
+        connectValue(loop, 'TIMES', number(workspace, 0));
+        connectStatement(loop, 'DO', target);
+        connectStatement(main, 'BODY', prelude);
+        prelude.nextConnection.connect(loop.previousConnection);
+      } else if (type === 'define_template') {
+        const templateFunction = workspace.newBlock('define_function');
+        templateFunction.setFieldValue('fixtureTemplateFunction', 'name');
+        connectStatement(main, 'BODY', prelude);
+        prelude.nextConnection.connect(target.previousConnection);
+        target.nextConnection.connect(templateFunction.previousConnection);
+      } else {
+        connectStatement(main, 'BODY', prelude);
+        prelude.nextConnection.connect(target.previousConnection);
+      }
+
+      const generated = generator.workspaceToCode(workspace);
+      const source = `#include <bits/stdc++.h>\nint fixtureValue = 1;\nint fixtureInput = 0;\nint fixtureItem = 1;\nint value = 1;\nstd::string fixtureString;\nint* fixturePointer = new int(1);\nstd::vector<int> fixtureContainer{1};\nstd::stringstream ss;\nint fixtureFunction(int value) { return value; }\n${generated}`;
+      const result = await compiler.run(source, '', { fileName: `block-${type}.cpp` });
+      if (result.errors.length || result.exitCode !== 0) {
+        failures.push(`${type}: ${result.errors.join('\n') || `exit ${result.exitCode}: ${result.output}`}\n${generated}`);
+      }
+      if (types.indexOf(type) % 10 === 9) console.log(`  compiled ${types.indexOf(type) + 1}/${types.length} individual block fixtures`);
+    } catch (error) {
+      failures.push(`${type}: ${error?.stack || error}`);
+    } finally {
+      workspace.dispose();
+    }
+  }
+  assert.deepEqual(failures, [], `Individual block compile failures:\n\n${failures.join('\n\n')}`);
+  console.log(`✓ individually compiled and ran ${types.length} block types`);
 }
 
 async function compileFixture(name, build, expected = []) {
@@ -195,5 +345,6 @@ await compileFixture('escaped strings and text joining', (workspace, main) => {
 }, ['std::ostringstream stream', 'second line']);
 
 generateEveryVisibleBlock();
-console.log(`C++ generator checks passed: generated all ${visibleLegacyTypes.length} visible legacy blocks and ${MINIMAL_BUILTIN_TYPES.size} minimal built-ins; compiled and ran 7 representative fixtures.`);
+await compileEveryBlockIndividually();
+console.log(`C++ generator checks passed: generated all ${visibleLegacyTypes.length} visible legacy blocks and ${MINIMAL_BUILTIN_TYPES.size} minimal built-ins; compiled and ran 7 representative fixtures plus each block type individually.`);
 await compiler.dispose();
